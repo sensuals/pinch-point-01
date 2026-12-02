@@ -82,5 +82,13 @@ export function createAudio() {
     playGameOver() { tone(392, 392, 0.2, 'triangle', 0.2); tone(330, 330, 0.2, 'triangle', 0.2, 0.2); tone(262, 196, 0.45, 'triangle', 0.22, 0.4); },
     playDive() { tone(900, 300, 0.3, 'sine', 0.12); },
     playPulse() { tone(240, 480, 0.18, 'sine', 0.14); },
+    playChain(mult) {
+      const base = 440 + (mult - 5) * 90;
+      tone(base, base, 0.09, 'triangle', 0.2);
+      tone(base * 1.25, base * 1.25, 0.09, 'triangle', 0.2, 0.07);
+      tone(base * 1.5, base * 1.5, 0.16, 'triangle', 0.22, 0.14);
+    },
+    playSurge() { noise(0.7, 0.2, 0, 600); tone(180, 90, 0.6, 'sine', 0.16); tone(240, 120, 0.6, 'sine', 0.1, 0.1); },
+    playStarDash() { tone(500, 1500, 0.22, 'sawtooth', 0.08); noise(0.18, 0.1, 0, 2200); },
   };
 }

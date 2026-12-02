@@ -122,12 +122,20 @@ export function drawCrab(ctx, crab, time) {
   const burrowed = isBurrowed(crab);
   ctx.save();
   ctx.translate(crab.x, crab.y);
+  ctx.scale(1.3, 1.3);
   if (crab.invuln > 0 && !burrowed && Math.floor(time * 14) % 2 === 0) ctx.globalAlpha = 0.45;
 
-  // soft shadow
-  ctx.fillStyle = 'rgba(120,70,20,0.28)';
+  // warm glow + soft shadow so the hero reads against the sand at any size
+  ctx.save();
+  ctx.globalAlpha = 0.2;
+  ctx.fillStyle = '#ff7a3c';
   ctx.beginPath();
-  ctx.ellipse(3, 12, 34, 13, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 6, 44, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(110,60,10,0.32)';
+  ctx.beginPath();
+  ctx.ellipse(3, 12, 36, 13, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (burrowed) {
@@ -232,13 +240,19 @@ export function drawCrab(ctx, crab, time) {
   if (crab.snapTimer > 0) {
     const t = crab.snapTimer / TUNING.snapActive;
     ctx.save();
-    ctx.globalAlpha = 0.35 * t + 0.12;
+    ctx.globalAlpha = 0.42 * t + 0.16;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.moveTo(crab.x, crab.y);
     ctx.arc(crab.x, crab.y, TUNING.snapRange, crab.facing - TUNING.snapArc, crab.facing + TUNING.snapArc);
     ctx.closePath();
     ctx.fill();
+    ctx.globalAlpha = 0.55 * t + 0.2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(crab.x, crab.y, TUNING.snapRange, crab.facing - TUNING.snapArc, crab.facing + TUNING.snapArc);
+    ctx.stroke();
     ctx.restore();
   }
 }

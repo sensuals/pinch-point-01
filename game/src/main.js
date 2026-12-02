@@ -48,6 +48,7 @@ const seed = seedFromLocation(window.location.search);
 let world = createWorld(seed);
 let mode = 'title';
 let highScore = loadBest();
+world.bestScore = highScore;
 let newBest = false;
 let frozenShot = false;
 
@@ -62,6 +63,7 @@ if (shot) {
 
 function startGame() {
   world = createWorld(seedFromLocation(window.location.search));
+  world.bestScore = highScore;
   mode = 'playing';
   newBest = false;
   audio.unlock();
@@ -84,6 +86,9 @@ function drainEvents() {
     else if (ev === 'tentacle-slam') audio.playSlam();
     else if (ev === 'gull-dive') audio.playDive();
     else if (ev === 'jelly-pulse') audio.playPulse();
+    else if (ev === 'chain') audio.playChain(world.combo.mult);
+    else if (ev === 'surge') audio.playSurge();
+    else if (ev === 'star-dash') audio.playStarDash();
     else if (ev === 'gameover') audio.playGameOver();
   }
 }
@@ -122,7 +127,7 @@ let elapsed = 0;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const realDt = Math.min(0.1, (now - last) / 1000);
+  const realDt = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
   elapsed += realDt;
   input.tickBuffers(realDt);

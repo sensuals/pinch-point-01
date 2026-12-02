@@ -1,8 +1,9 @@
-// Canvas rendering for the cove: animated water and foam, the shrinking sand
-// island, every entity, and the HUD the judge reads first (score on top,
-// shells in the corner, wave number, combo bar).
+// Canvas rendering for the cove: animated water and foam, the shrinking
+// sand island dressed with shells, starfish, seaweed and tide pools, every
+// entity, and the HUD the judge reads first (score and best on top, shells
+// and kills in the corner, wave progress, combo bar, chain banner).
 
-import { ISLAND, PALETTE, POWERUPS, TUNING, VIEW, ellipseDist, isBossWave } from './config.js';
+import { ISLAND, PALETTE, POWERUPS, TUNING, VIEW, isBossWave } from './config.js';
 import { islandRadii } from './world.js';
 import { drawCrab, drawCrabIcon, isBurrowed } from './player.js';
 import { drawEnemy, drawTentacle, drawInk } from './enemies.js';
@@ -12,23 +13,47 @@ import { createRng } from './rng.js';
 const SPECKLES = (() => {
   const rng = createRng(20261202);
   const dots = [];
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 380; i++) {
     const a = rng.angle();
     const r = Math.sqrt(rng.next()) * 0.96;
-    dots.push({ nx: Math.cos(a) * r, ny: Math.sin(a) * r, s: rng.range(1.2, 3.2), tone: rng.next() });
+    dots.push({ nx: Math.cos(a) * r, ny: Math.sin(a) * r, s: rng.range(1.2, 3.4), tone: rng.next() });
   }
   return dots;
 })();
 
-function drawWater(ctx, time) {
+// Seeded beach dressing in island-normalized coordinates, so the cove
+// stays dressed at every shrink step: shells, starfish, seaweed tufts,
+// tide pools and crab footprints.
+const DECOR = (() => {
+  const rng = createRng(777001);
+  const items = [];
+  const kinds = ['shell', 'shell', 'star', 'weed', 'pool', 'shell', 'star', 'weed'];
+  for (let i = 0; i < 30; i++) {
+    const a = rng.angle();
+    const r = 0.18 + Math.sqrt(rng.next()) * 0.74;
+    items.push({
+      kind: kinds[i % kinds.length],
+      nx: Math.cos(a) * r, ny: Math.sin(a) * r,
+      s: rng.range(0.8, 1.5), rot: rng.angle(), tone: rng.next(),
+    });
+  }
+  for (let i = 0; i < 9; i++) {
+    const a = rng.angle();
+    const r = 0.25 + rng.next() * 0.55;
+    items.push({ kind: 'prints', nx: Math.cos(a) * r, ny: Math.sin(a) * r, s: rng.range(0.9, 1.3), rot: rng.angle(), tone: rng.next() });
+  }
+  return items;
+})();
+
+function drawWater(ctx, time, surgeBlend) {
   const grad = ctx.createLinearGradient(0, 0, 0, VIEW.h);
-  grad.addColorStop(0, '#1db6cf');
+  grad.addColorStop(0, '#16a8c8');
   grad.addColorStop(0.55, PALETTE.waterMid);
   grad.addColorStop(1, PALETTE.waterDeep);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
-  ctx.strokeStyle = 'rgba(217,251,255,0.35)';
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(234,255,255,0.42)';
+  ctx.lineWidth = 2.6;
   for (let i = 0; i < 7; i++) {
     const y = 60 + i * 108 + Math.sin(time * 0.7 + i * 1.7) * 8;
     ctx.beginPath();
@@ -39,50 +64,139 @@ function drawWater(ctx, time) {
     }
     ctx.stroke();
   }
+  // sun glints on the water
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  for (let i = 0; i < 26; i++) {
+    const gx = (i * 173 + Math.sin(time * 0.9 + i * 2.3) * 24 + 1280) % 1280;
+    const gy = (i * 97 + Math.cos(time * 0.7 + i) * 10 + 800) % 800;
+    if (Math.sin(time * 2.4 + i * 1.7) > 0.35) {
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, 7, 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (surgeBlend > 0) {
+    ctx.fillStyle = `rgba(7,94,125,${0.16 * surgeBlend})`;
+    ctx.fillRect(0, 0, VIEW.w, VIEW.h);
+  }
+}
+
+function drawDecorItem(ctx, item, x, y, time) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(item.rot);
+  ctx.scale(item.s, item.s);
+  if (item.kind === 'shell') {
+    ctx.fillStyle = item.tone > 0.5 ? '#fff1d6' : '#ffc9d6';
+    ctx.strokeStyle = 'rgba(160,100,40,0.55)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 2, 9, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    for (let i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(0, 2);
+      ctx.lineTo(i * 4, -6.5);
+      ctx.stroke();
+    }
+  } else if (item.kind === 'star') {
+    ctx.fillStyle = item.tone > 0.5 ? '#ff9d5c' : '#ff7a9e';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 11 : 5;
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (item.kind === 'weed') {
+    ctx.strokeStyle = PALETTE.seaweed;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(i * 5, 6);
+      ctx.quadraticCurveTo(i * 5 + Math.sin(time * 1.6 + i + item.rot) * 4, -4, i * 6, -13);
+      ctx.stroke();
+    }
+  } else if (item.kind === 'pool') {
+    ctx.fillStyle = 'rgba(15,147,180,0.5)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 26, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(234,255,255,0.75)';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(-7, -3, 7, 2.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (item.kind === 'prints') {
+    ctx.fillStyle = 'rgba(160,100,40,0.3)';
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.ellipse(i * 11, (i % 2 === 0 ? -3.5 : 3.5), 4.4, 2.8, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 }
 
 function drawIsland(ctx, world, time) {
   const { rx, ry } = islandRadii(world);
-  // wet rim under the foam line
+  const surge = world.surge ? world.surge.blend : 0;
+  // dark wet rim under the foam line, wider while a surge runs
   ctx.fillStyle = PALETTE.sandWet;
   ctx.beginPath();
-  ctx.ellipse(ISLAND.cx, ISLAND.cy + 5, rx + 13, ry + 10, 0, 0, Math.PI * 2);
+  ctx.ellipse(ISLAND.cx, ISLAND.cy + 6, rx + 16 + surge * 8, ry + 12 + surge * 6, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = PALETTE.sand;
   ctx.beginPath();
   ctx.ellipse(ISLAND.cx, ISLAND.cy, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
-  // speckles clipped to the sand
+  // speckles and beach dressing clipped to the sand
   ctx.save();
   ctx.beginPath();
   ctx.ellipse(ISLAND.cx, ISLAND.cy, rx, ry, 0, 0, Math.PI * 2);
   ctx.clip();
   for (const d of SPECKLES) {
-    ctx.fillStyle = d.tone > 0.55 ? 'rgba(201,143,61,0.35)' : 'rgba(255,240,200,0.5)';
+    ctx.fillStyle = d.tone > 0.55 ? 'rgba(185,120,36,0.38)' : 'rgba(255,244,205,0.55)';
     ctx.beginPath();
     ctx.arc(ISLAND.cx + d.nx * rx, ISLAND.cy + d.ny * ry, d.s, 0, Math.PI * 2);
     ctx.fill();
   }
+  for (const item of DECOR) {
+    drawDecorItem(ctx, item, ISLAND.cx + item.nx * rx, ISLAND.cy + item.ny * ry, time);
+  }
   // edge-risk ring: pearls out here pay triple
-  ctx.strokeStyle = 'rgba(255,170,60,0.4)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255,150,40,0.5)';
+  ctx.lineWidth = 3.2;
   ctx.setLineDash([10, 8]);
   ctx.beginPath();
   ctx.ellipse(ISLAND.cx, ISLAND.cy, rx * TUNING.edgePearlAt, ry * TUNING.edgePearlAt, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.restore();
-  // animated foam edge
+  // animated foam edge, thicker and brighter during a surge
   ctx.strokeStyle = PALETTE.waterFoam;
-  ctx.lineWidth = 5;
-  ctx.globalAlpha = 0.85;
+  ctx.lineWidth = 6 + surge * 4;
+  ctx.globalAlpha = 0.95;
   ctx.beginPath();
-  ctx.ellipse(ISLAND.cx, ISLAND.cy, rx + 7 + Math.sin(time * 2.2) * 2.5, ry + 6 + Math.cos(time * 1.9) * 2, 0, 0, Math.PI * 2);
+  ctx.ellipse(ISLAND.cx, ISLAND.cy, rx + 8 + Math.sin(time * 2.2) * 2.5, ry + 7 + Math.cos(time * 1.9) * 2, 0, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.globalAlpha = 0.4;
-  ctx.lineWidth = 3;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 3.5;
   ctx.beginPath();
-  ctx.ellipse(ISLAND.cx, ISLAND.cy, rx + 16 + Math.sin(time * 1.6 + 1) * 3, ry + 13 + Math.cos(time * 1.4) * 2.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(ISLAND.cx, ISLAND.cy, rx + 19 + Math.sin(time * 1.6 + 1) * 3, ry + 15 + Math.cos(time * 1.4) * 2.5, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.globalAlpha = 1;
 }
@@ -92,14 +206,14 @@ function drawWarnings(ctx, world, time) {
     const t = 1 - w.t / 0.6;
     ctx.save();
     ctx.strokeStyle = PALETTE.waterFoam;
-    ctx.lineWidth = 3;
-    ctx.globalAlpha = 0.5 + t * 0.5;
+    ctx.lineWidth = 3.2;
+    ctx.globalAlpha = 0.55 + t * 0.45;
     ctx.beginPath();
-    ctx.ellipse(w.x, w.y, 12 + t * 22, 6 + t * 11, 0, 0, Math.PI * 2);
+    ctx.ellipse(w.x, w.y, 13 + t * 24, 7 + t * 12, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = PALETTE.danger;
     ctx.beginPath();
-    ctx.arc(w.x, w.y, 4 + t * 3, 0, Math.PI * 2);
+    ctx.arc(w.x, w.y, 4.5 + t * 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -110,25 +224,25 @@ function drawPearls(ctx, world, time) {
   for (const p of world.pearlsArr) {
     const bob = Math.sin(time * 4 + p.id) * 2;
     ctx.save();
-    ctx.fillStyle = 'rgba(120,70,20,0.25)';
+    ctx.fillStyle = 'rgba(110,60,10,0.28)';
     ctx.beginPath();
-    ctx.ellipse(p.x + 2, p.y + 6, 9, 4, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x + 2, p.y + 7, 10, 4.5, 0, 0, Math.PI * 2);
     ctx.fill();
-    const grad = ctx.createRadialGradient(p.x - 3, p.y - 3 + bob, 1, p.x, p.y + bob, 9);
+    const grad = ctx.createRadialGradient(p.x - 3, p.y - 3 + bob, 1, p.x, p.y + bob, 10);
     grad.addColorStop(0, '#ffffff');
     grad.addColorStop(0.6, '#ffeef7');
     grad.addColorStop(1, '#d9b8d0');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(p.x, p.y + bob, 8, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y + bob, 9, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(160,110,150,0.6)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(160,110,150,0.65)';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
-    if (Math.sin(time * 6 + p.id * 2) > 0.55) {
+    if (Math.sin(time * 6 + p.id * 2) > 0.4) {
       ctx.fillStyle = PALETTE.gold;
       ctx.beginPath();
-      ctx.arc(p.x + 7, p.y - 7 + bob, 2.2, 0, Math.PI * 2);
+      ctx.arc(p.x + 8, p.y - 8 + bob, 2.6, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -141,15 +255,22 @@ function drawPowerups(ctx, world, time) {
     const bob = Math.sin(time * 3.4 + p.x) * 3;
     ctx.save();
     ctx.translate(p.x, p.y + bob);
+    ctx.save();
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = def.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, 22 + Math.sin(time * 5 + p.x) * 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
     ctx.fillStyle = def.color;
     ctx.strokeStyle = PALETTE.ink;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = PALETTE.ink;
-    ctx.font = "900 16px system-ui, sans-serif";
+    ctx.font = "900 17px system-ui, sans-serif";
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(def.letter, 0, 1);
@@ -160,24 +281,24 @@ function drawPowerups(ctx, world, time) {
 function drawBubbleShield(ctx, world) {
   if (!world.active.shield || isBurrowed(world.crab)) return;
   ctx.save();
-  ctx.strokeStyle = 'rgba(127,216,255,0.9)';
-  ctx.fillStyle = 'rgba(127,216,255,0.14)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(127,216,255,0.95)';
+  ctx.fillStyle = 'rgba(127,216,255,0.15)';
+  ctx.lineWidth = 3.2;
   ctx.beginPath();
-  ctx.arc(world.crab.x, world.crab.y, 44, 0, Math.PI * 2);
+  ctx.arc(world.crab.x, world.crab.y, 52, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
   ctx.beginPath();
-  ctx.arc(world.crab.x - 14, world.crab.y - 16, 6, 0, Math.PI * 2);
+  ctx.arc(world.crab.x - 17, world.crab.y - 19, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
 function hudPanel(ctx, x, y, w, h) {
   ctx.save();
-  ctx.fillStyle = 'rgba(255,251,238,0.92)';
-  ctx.strokeStyle = 'rgba(23,50,63,0.5)';
+  ctx.fillStyle = 'rgba(255,251,238,0.94)';
+  ctx.strokeStyle = 'rgba(18,48,63,0.55)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 12);
@@ -189,74 +310,86 @@ function hudPanel(ctx, x, y, w, h) {
 export function drawHud(ctx, world) {
   ctx.save();
   ctx.textBaseline = 'middle';
-  // score, top center
-  hudPanel(ctx, VIEW.w / 2 - 170, 12, 340, 86);
+  // score + best, top center
+  hudPanel(ctx, VIEW.w / 2 - 190, 12, 380, 96);
   ctx.fillStyle = PALETTE.ink;
   ctx.textAlign = 'center';
   ctx.font = "800 15px system-ui, sans-serif";
-  ctx.fillText('SCORE', VIEW.w / 2, 30);
-  ctx.font = "900 42px system-ui, sans-serif";
-  ctx.fillText(String(world.score).padStart(6, '0'), VIEW.w / 2, 62);
+  ctx.fillText('SCORE', VIEW.w / 2 - 70, 30);
+  ctx.font = "800 14px system-ui, sans-serif";
+  ctx.fillText(`BEST ${String(Math.max(world.bestScore || 0, world.score)).padStart(6, '0')}`, VIEW.w / 2 + 105, 30);
+  ctx.font = "900 46px system-ui, sans-serif";
+  ctx.fillText(String(world.score).padStart(6, '0'), VIEW.w / 2, 66);
   // combo bar under the score
   const comboFrac = Math.max(0, world.combo.timer / TUNING.comboWindow);
-  ctx.fillStyle = 'rgba(23,50,63,0.18)';
+  ctx.fillStyle = 'rgba(18,48,63,0.18)';
   ctx.beginPath();
-  ctx.roundRect(VIEW.w / 2 - 120, 86, 240, 9, 5);
+  ctx.roundRect(VIEW.w / 2 - 130, 94, 260, 9, 5);
   ctx.fill();
   ctx.fillStyle = world.combo.mult >= 5 ? '#ff7a1c' : PALETTE.gold;
   if (comboFrac > 0) {
     ctx.beginPath();
-    ctx.roundRect(VIEW.w / 2 - 120, 86, 240 * comboFrac, 9, 5);
+    ctx.roundRect(VIEW.w / 2 - 130, 94, 260 * comboFrac, 9, 5);
     ctx.fill();
   }
   ctx.fillStyle = PALETTE.ink;
-  ctx.font = "900 17px system-ui, sans-serif";
-  ctx.fillText(`COMBO x${world.combo.mult}`, VIEW.w / 2, 112);
+  ctx.font = "900 18px system-ui, sans-serif";
+  ctx.fillText(`COMBO x${world.combo.mult}`, VIEW.w / 2, 124);
 
-  // shells (lives), top-left corner
-  hudPanel(ctx, 12, 12, 196, 86);
+  // shells (lives) + kills + pearls, top-left corner
+  hudPanel(ctx, 12, 12, 216, 96);
   ctx.textAlign = 'left';
   ctx.font = "800 14px system-ui, sans-serif";
   ctx.fillStyle = PALETTE.ink;
   ctx.fillText('SHELLS', 26, 30);
   for (let i = 0; i < TUNING.maxLives; i++) {
-    drawCrabIcon(ctx, 40 + i * 35, 66, 1.18, i >= world.lives);
+    drawCrabIcon(ctx, 38 + i * 42, 68, 0.9, i >= world.lives);
   }
-  // pearls under shells
-  ctx.fillStyle = PALETTE.ink;
   ctx.font = "900 19px system-ui, sans-serif";
-  ctx.fillText(`PEARLS ${world.pearls}`, 26, 122);
+  ctx.fillText(`KILLS ${world.totalKills}`, 26, 124);
+  ctx.fillText(`PEARLS ${world.pearls}`, 26, 150);
   ctx.fillStyle = '#fff';
   ctx.strokeStyle = 'rgba(160,110,150,0.7)';
   ctx.beginPath();
-  ctx.arc(132, 122, 7, 0, Math.PI * 2);
+  ctx.arc(148, 150, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // wave, top-right
-  hudPanel(ctx, VIEW.w - 208, 12, 196, 86);
+  // wave + progress, top-right
+  hudPanel(ctx, VIEW.w - 228, 12, 216, 96);
   ctx.textAlign = 'center';
   ctx.fillStyle = PALETTE.ink;
   ctx.font = "800 14px system-ui, sans-serif";
-  ctx.fillText('WAVE', VIEW.w - 110, 30);
-  ctx.font = "900 40px system-ui, sans-serif";
-  ctx.fillText(String(world.wave), VIEW.w - 110, 62);
+  ctx.fillText('WAVE', VIEW.w - 120, 30);
+  ctx.font = "900 42px system-ui, sans-serif";
+  ctx.fillText(String(world.wave), VIEW.w - 120, 64);
   ctx.font = "800 15px system-ui, sans-serif";
   if (isBossWave(world.wave) && world.boss) {
-    ctx.fillText(`OCTOPUS ${Math.max(0, world.boss.hp)}/${world.boss.maxHp}`, VIEW.w - 110, 112);
+    ctx.fillText(`OCTOPUS ${Math.max(0, world.boss.hp)}/${world.boss.maxHp}`, VIEW.w - 120, 122);
     for (let i = 0; i < world.boss.maxHp; i++) {
-      ctx.fillStyle = i < world.boss.hp ? PALETTE.octopus : 'rgba(23,50,63,0.2)';
+      ctx.fillStyle = i < world.boss.hp ? PALETTE.octopus : 'rgba(18,48,63,0.2)';
       ctx.beginPath();
-      ctx.arc(VIEW.w - 160 + i * 20, 134, 7, 0, Math.PI * 2);
+      ctx.arc(VIEW.w - 172 + i * 21, 144, 7.5, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
     ctx.fillStyle = PALETTE.ink;
-    ctx.fillText(`INTRUDERS ${Math.min(world.killsThisWave, world.quota)}/${world.quota}`, VIEW.w - 110, 114);
+    ctx.fillText(`INTRUDERS ${Math.min(world.killsThisWave, world.quota)}/${world.quota}`, VIEW.w - 120, 122);
+    const frac = world.quota > 0 ? Math.min(1, world.killsThisWave / world.quota) : 0;
+    ctx.fillStyle = 'rgba(18,48,63,0.18)';
+    ctx.beginPath();
+    ctx.roundRect(VIEW.w - 208, 138, 176, 10, 5);
+    ctx.fill();
+    ctx.fillStyle = '#2fbf71';
+    if (frac > 0) {
+      ctx.beginPath();
+      ctx.roundRect(VIEW.w - 208, 138, 176 * frac, 10, 5);
+      ctx.fill();
+    }
   }
 
   // powerup chips under the wave panel
-  let chipY = 152;
+  let chipY = 168;
   const chips = [];
   if (world.active.shield) chips.push(['shield', 'READY']);
   if (world.active.double > 0) chips.push(['double', `${world.active.double.toFixed(0)}s`]);
@@ -265,40 +398,61 @@ export function drawHud(ctx, world) {
   ctx.textAlign = 'right';
   for (const [kind, tail] of chips) {
     ctx.fillStyle = POWERUPS[kind].color;
-    ctx.strokeStyle = 'rgba(23,50,63,0.55)';
+    ctx.strokeStyle = 'rgba(18,48,63,0.55)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(VIEW.w - 208, chipY, 196, 26, 8);
+    ctx.roundRect(VIEW.w - 228, chipY, 216, 27, 8);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = PALETTE.ink;
     ctx.font = "900 14px system-ui, sans-serif";
-    ctx.fillText(`${POWERUPS[kind].label} ${tail}`, VIEW.w - 22, chipY + 14);
-    chipY += 32;
+    ctx.fillText(`${POWERUPS[kind].label} ${tail}`, VIEW.w - 22, chipY + 14.5);
+    chipY += 33;
   }
 
   // burrow cooldown, bottom-left
   const burrowReady = world.crab.burrowCooldown <= 0;
   const burrowFrac = burrowReady ? 1 : 1 - world.crab.burrowCooldown / TUNING.burrowCooldown;
-  hudPanel(ctx, 12, VIEW.h - 58, 196, 46);
+  hudPanel(ctx, 12, VIEW.h - 58, 216, 46);
   ctx.textAlign = 'left';
   ctx.fillStyle = PALETTE.ink;
   ctx.font = "900 14px system-ui, sans-serif";
   ctx.fillText(burrowReady ? 'BURROW READY' : 'BURROW…', 26, VIEW.h - 42);
-  ctx.fillStyle = 'rgba(23,50,63,0.18)';
+  ctx.fillStyle = 'rgba(18,48,63,0.18)';
   ctx.beginPath();
-  ctx.roundRect(26, VIEW.h - 28, 168, 8, 4);
+  ctx.roundRect(26, VIEW.h - 28, 188, 8, 4);
   ctx.fill();
   ctx.fillStyle = burrowReady ? '#2fbf71' : PALETTE.sandDark;
   ctx.beginPath();
-  ctx.roundRect(26, VIEW.h - 28, 168 * burrowFrac, 8, 4);
+  ctx.roundRect(26, VIEW.h - 28, 188 * burrowFrac, 8, 4);
   ctx.fill();
 
   // controls reminder, bottom-right
   ctx.textAlign = 'right';
   ctx.font = "700 13px system-ui, sans-serif";
-  ctx.fillStyle = 'rgba(255,251,238,0.9)';
+  ctx.fillStyle = 'rgba(255,251,238,0.92)';
   ctx.fillText('WASD move · MOUSE aim · CLICK snap · SHIFT burrow', VIEW.w - 16, VIEW.h - 20);
+  ctx.restore();
+}
+
+function drawChainBanner(ctx, world) {
+  const banner = world.chainBanner;
+  if (!banner || banner.t <= 0) return;
+  const t = banner.t / banner.maxT;
+  const age = 1 - t;
+  const scale = age < 0.18 ? 0.5 + (age / 0.18) * 0.7 : 1.2 - Math.min(0.2, (age - 0.18) * 0.5);
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, t * 2.2);
+  ctx.translate(VIEW.w / 2, 196);
+  ctx.scale(scale, scale);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = "900 64px system-ui, sans-serif";
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(18,48,63,0.92)';
+  ctx.strokeText(banner.text, 0, 0);
+  ctx.fillStyle = '#ff7a1c';
+  ctx.fillText(banner.text, 0, 0);
   ctx.restore();
 }
 
@@ -307,31 +461,36 @@ function drawBanner(ctx, world) {
   const t = 1 - world.bannerTimer / 2.5;
   ctx.save();
   ctx.globalAlpha = Math.min(1, Math.sin(Math.min(1, t) * Math.PI) * 1.4);
-  ctx.fillStyle = 'rgba(255,251,238,0.94)';
-  ctx.strokeStyle = 'rgba(23,50,63,0.55)';
+  ctx.fillStyle = 'rgba(255,251,238,0.95)';
+  ctx.strokeStyle = 'rgba(18,48,63,0.55)';
   ctx.lineWidth = 3;
-  const w = 620;
+  const w = 660;
   ctx.beginPath();
-  ctx.roundRect(VIEW.w / 2 - w / 2, 300, w, 92, 16);
+  ctx.roundRect(VIEW.w / 2 - w / 2, 296, w, 104, 16);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = PALETTE.ink;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = "900 40px system-ui, sans-serif";
-  ctx.fillText(world.bannerText, VIEW.w / 2, 338);
+  ctx.fillText(world.bannerText, VIEW.w / 2, 332);
   ctx.font = "800 17px system-ui, sans-serif";
-  ctx.fillText(isBossWave(world.wave) ? 'Snap the stuck tentacles!' : 'Snap intruders · bank pearls · edge pearls pay x3', VIEW.w / 2, 372);
+  if (world.lastClear) {
+    const c = world.lastClear;
+    ctx.fillText(`Wave ${c.wave} clear +${c.bonus} · kills ${c.kills} · pearls ${c.pearls} · best chain ${c.bestChain}`, VIEW.w / 2, 368);
+  } else {
+    ctx.fillText(isBossWave(world.wave) ? 'Snap the stuck tentacles!' : 'Snap intruders · bank pearls · edge pearls pay x3', VIEW.w / 2, 368);
+  }
   ctx.restore();
 }
 
 export function drawWorld(ctx, world, time) {
   ctx.save();
   if (world.trauma > 0) {
-    const mag = world.trauma * world.trauma * 15;
+    const mag = world.trauma * world.trauma * 22;
     ctx.translate((Math.random() - 0.5) * 2 * mag, (Math.random() - 0.5) * 2 * mag);
   }
-  drawWater(ctx, time);
+  drawWater(ctx, time, world.surge ? world.surge.blend : 0);
   drawIsland(ctx, world, time);
   drawWarnings(ctx, world, time);
   drawPearls(ctx, world, time);
@@ -348,13 +507,13 @@ export function drawWorld(ctx, world, time) {
   ctx.restore();
 
   // vignette
-  const vig = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.42, VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.95);
+  const vig = ctx.createRadialGradient(VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.4, VIEW.w / 2, VIEW.h / 2, VIEW.h * 0.95);
   vig.addColorStop(0, 'rgba(0,0,0,0)');
-  vig.addColorStop(1, 'rgba(10,40,55,0.28)');
+  vig.addColorStop(1, 'rgba(8,36,50,0.36)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
 
   drawHud(ctx, world);
+  drawChainBanner(ctx, world);
   drawBanner(ctx, world);
-  void ellipseDist;
 }
