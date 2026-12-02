@@ -89,6 +89,13 @@ function drainEvents() {
     else if (ev === 'chain') audio.playChain(world.combo.mult);
     else if (ev === 'surge') audio.playSurge();
     else if (ev === 'star-dash') audio.playStarDash();
+    else if (ev === 'feat') audio.playFeat();
+    else if (ev === 'eel-lunge' || ev === 'eel-snap') audio.playEelLunge();
+    else if (ev === 'puffer-pop') audio.playPufferPop();
+    else if (ev === 'puffer-deflate') audio.playPufferDeflate();
+    else if (ev === 'kc-charge' || ev === 'kc-telegraph') audio.playKingCharge();
+    else if (ev === 'kc-stuck' || ev === 'boss-phase2') audio.playSlam();
+    else if (ev === 'tide-push') audio.playTidePush();
     else if (ev === 'gameover') audio.playGameOver();
   }
 }

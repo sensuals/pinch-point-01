@@ -90,5 +90,11 @@ export function createAudio() {
     },
     playSurge() { noise(0.7, 0.2, 0, 600); tone(180, 90, 0.6, 'sine', 0.16); tone(240, 120, 0.6, 'sine', 0.1, 0.1); },
     playStarDash() { tone(500, 1500, 0.22, 'sawtooth', 0.08); noise(0.18, 0.1, 0, 2200); },
+    playFeat() { tone(784, 784, 0.1, 'triangle', 0.2); tone(988, 988, 0.1, 'triangle', 0.2, 0.08); tone(1319, 1319, 0.2, 'triangle', 0.22, 0.16); },
+    playEelLunge() { tone(300, 900, 0.18, 'sawtooth', 0.1); noise(0.16, 0.12, 0, 1600); },
+    playPufferPop() { tone(200, 60, 0.16, 'square', 0.24); noise(0.2, 0.2, 0, 900); },
+    playPufferDeflate() { tone(900, 1400, 0.14, 'sine', 0.2); tone(1400, 1800, 0.12, 'sine', 0.14, 0.06); },
+    playKingCharge() { tone(140, 320, 0.3, 'sawtooth', 0.16); noise(0.3, 0.12, 0, 500); },
+    playTidePush() { noise(0.55, 0.22, 0, 700); tone(220, 440, 0.4, 'sine', 0.14); },
   };
 }

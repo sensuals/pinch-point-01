@@ -1,17 +1,22 @@
-// The cove simulation: waves, pack spawning, snap combat, pearls, combo
-// scoring, powerups, tide surges, boss handling and game over. No DOM here:
-// stepWorld takes a plain input object so Node tests can drive the same
-// code the browser runs.
+// The cove simulation: waves with named modifiers, pack spawning, snap
+// combat, pearls, x12 combo scoring, feats, powerups, tide surges, two
+// bosses and game over. No DOM here: stepWorld takes a plain input
+// object so Node tests can drive the same code the browser runs.
 
 import {
-  BOSS_CAUSE, BOSS_SCORE, ENEMY_TYPES, ISLAND, POWERUPS, TUNING,
-  ellipseDist, islandEdgePoint, islandRadiiForWave, isBossWave,
+  BOSS_CAUSE, BOSS_SCORE, ENEMY_TYPES, ISLAND, KING_CRAB_SCORE, POWERUPS, TUNING,
+  bossKindForWave, ellipseDist, islandEdgePoint, islandRadiiForWave, isBossWave,
   pickEnemyType, quotaForWave, spawnIntervalForWave,
 } from './config.js';
 import { createRng } from './rng.js';
 import { createCrab, stepCrab, knockCrab, crabHurtbox, isBurrowed } from './player.js';
 import { createEnemy, stepEnemy, knockEnemy, createBoss, stepBoss } from './enemies.js';
 import { createFx, burstSand, burstSplash, burstSparkle, burstShell, burstInk, addPopup, addRing, addDeathPop, stepFx } from './particles.js';
+import { createFeats, createStats, checkFeats, stepFeats } from './feats.js';
+import {
+  rollModifier, modifierScoreMult, modifierSpeedMult, modifierPearlRolls,
+  modifierSurges, modifierQuota,
+} from './modifiers.js';
 
 export function createWorld(seed) {
   const world = {
@@ -37,12 +42,17 @@ export function createWorld(seed) {
     warnings: [],
     pearlsArr: [],
     powerups: [],
-    active: { shield: false, double: 0, magnet: 0, slow: 0 },
+    active: { shield: false, double: 0, magnet: 0, slow: 0, frenzy: 0 },
+    tideSlow: 0,
     boss: null,
+    modifier: null,
+    feats: createFeats(),
+    stats: createStats(),
+    radiiCache: { rx: ISLAND.rx, ry: ISLAND.ry },
     killsThisWave: 0,
     quota: 0,
     spawnTimer: 0,
-    surge: { countdown: 12, activeT: 0, blend: 0, fired: false },
+    surge: { countdown: 12, activeT: 0, blend: 0, fired: false, count: 0, total: 1 },
     waveBestChain: 0,
     wavePearls: 0,
     lastClear: null,
@@ -69,15 +79,28 @@ export function startWave(world, wave) {
   world.killsThisWave = 0;
   world.waveBestChain = 0;
   world.wavePearls = 0;
-  world.quota = isBossWave(wave) ? 0 : quotaForWave(wave);
+  const bossWave = isBossWave(wave);
+  world.modifier = rollModifier(world.rng, wave, bossWave);
+  world.quota = bossWave ? 0 : modifierQuota(quotaForWave(wave), world.modifier);
   world.waveState = 'banner';
   world.bannerTimer = 2.5;
-  world.bannerText = isBossWave(wave) ? `WAVE ${wave} — THE OCTOPUS RISES` : `WAVE ${wave} — TIDE RISES`;
+  if (bossWave) {
+    world.bannerText = bossKindForWave(wave) === 'kingcrab'
+      ? `WAVE ${wave} — THE KING CRAB RISES`
+      : `WAVE ${wave} — THE OCTOPUS RISES`;
+  } else if (world.modifier) {
+    world.bannerText = `WAVE ${wave} · ${world.modifier.label}`;
+  } else {
+    world.bannerText = `WAVE ${wave} — TIDE RISES`;
+  }
   world.spawnTimer = 0.9;
   world.warnings = [];
-  world.surge = { countdown: world.rng.range(9, 15), activeT: 0, blend: 0, fired: false };
-  if (isBossWave(wave)) {
-    world.boss = createBoss();
+  world.surge = {
+    countdown: world.rng.range(9, 15), activeT: 0, blend: 0,
+    fired: false, count: 0, total: modifierSurges(world.modifier),
+  };
+  if (bossWave) {
+    world.boss = createBoss(bossKindForWave(wave));
     world.events.push('boss');
   } else {
     world.boss = null;
@@ -104,12 +127,16 @@ function refreshCombo(world, seconds = TUNING.comboWindow) {
 
 function recomputeMult(world) {
   const before = world.combo.mult;
-  world.combo.mult = Math.min(8, 1 + Math.floor(world.combo.chain / 3));
+  world.combo.mult = Math.min(TUNING.chainCap, 1 + Math.floor(world.combo.chain / 3));
   world.bestMult = Math.max(world.bestMult, world.combo.mult);
   world.bestChain = Math.max(world.bestChain, world.combo.chain);
   world.waveBestChain = Math.max(world.waveBestChain, world.combo.chain);
-  if (world.combo.mult > before && world.combo.mult >= 5) {
+  if (world.combo.mult > before && (world.combo.mult === 5 || world.combo.mult === 8)) {
     world.chainBanner = { text: `CHAIN x${world.combo.mult}!`, t: 1.1, maxT: 1.1 };
+    world.events.push('chain');
+  }
+  if (world.combo.mult > before && world.combo.mult >= TUNING.chainCap) {
+    world.chainBanner = { text: 'PINCH FRENZY x12!', t: 1.3, maxT: 1.3 };
     world.events.push('chain');
   }
 }
@@ -164,17 +191,19 @@ function maybeDropPowerup(world, x, y) {
 }
 
 const DEATH_COLORS = {
-  hermit: '#ff9f1c', gull: '#ffffff', jelly: '#ff5fb4', urchin: '#b388ff', starfish: '#ff8c42',
+  hermit: '#ff9f1c', gull: '#ffffff', jelly: '#ff5fb4', urchin: '#b388ff',
+  starfish: '#ff8c42', moray: '#2f9e5f', puffer: '#f2c14e',
 };
 
-function killEnemy(world, e) {
+function killEnemy(world, e, bonus = 0) {
   e.dead = true;
   world.killsThisWave += 1;
   world.totalKills += 1;
+  world.stats.kills += 1;
   world.combo.chain += 1;
   recomputeMult(world);
   refreshCombo(world);
-  const points = e.score * world.combo.mult;
+  const points = Math.round((e.score + bonus) * world.combo.mult * modifierScoreMult(world.modifier));
   addScore(world, points, e.x, e.y, `+${points}`, world.combo.mult >= 5 ? 34 : 29);
   addDeathPop(world.fx, e.x, e.y, e.r, DEATH_COLORS[e.type] || '#ffffff');
   addRing(world.fx, e.x, e.y, 78, '#ffffff', 6);
@@ -183,12 +212,55 @@ function killEnemy(world, e) {
   burstSparkle(world.fx, world.rng, e.x, e.y, 10);
   world.hitStop = Math.max(world.hitStop, e.type === 'hermit' ? 0.045 : 0.075);
   world.trauma = Math.min(1, world.trauma + 0.3);
-  if (world.rng.chance(ENEMY_TYPES[e.type].pearlChance)) dropPearl(world, e.x, e.y);
+  if (e.deflated) {
+    // a puffer snapped mid-inflate bursts into three pearls
+    dropPearl(world, e.x, e.y);
+    dropPearl(world, e.x, e.y);
+    dropPearl(world, e.x, e.y);
+    addPopup(world.fx, e.x, e.y - 52, 'PEARL BURST!', '#f7a8ff', 30);
+  } else {
+    const rolls = modifierPearlRolls(world.modifier);
+    for (let i = 0; i < rolls; i++) {
+      if (world.rng.chance(ENEMY_TYPES[e.type].pearlChance)) dropPearl(world, e.x, e.y);
+    }
+  }
   maybeDropPowerup(world, e.x, e.y);
   world.events.push('kill');
 }
 
 function damageEnemy(world, e, fromX, fromY) {
+  // starfish interrupt: a snap during the dash telegraph breaks the lock
+  if (e.type === 'starfish' && e.phase === 'telegraph' && !e.interrupted) {
+    e.interrupted = true;
+    world.stats.starInterrupts += 1;
+    addPopup(world.fx, e.x, e.y - 44, 'INTERRUPTED!', '#ffd166', 26);
+    world.events.push('star-interrupt');
+  }
+  // puffer deflate: a snap while it inflates pops it into pearls
+  if (e.type === 'puffer' && e.phase === 'inflate') {
+    e.deflated = true;
+    world.stats.pufferDeflates += 1;
+    world.events.push('puffer-deflate');
+    e.hp = 0;
+    e.flash = 0.14;
+    killEnemy(world, e, 120);
+    return;
+  }
+  // moray interrupt: snap the head mid-lunge for double damage + bonus
+  if (e.type === 'moray' && e.phase === 'lunge') {
+    world.stats.eelSnaps += 1;
+    e.hp -= 2;
+    e.flash = 0.14;
+    addPopup(world.fx, e.x, e.y - 48, 'EEL SNAPPED!', '#7dff8a', 28);
+    world.events.push('eel-snap');
+    burstSplash(world.fx, world.rng, e.x, e.y, 16);
+    if (e.hp <= 0) killEnemy(world, e, 300);
+    else {
+      e.phase = 'retreat';
+      e.phaseT = 0;
+    }
+    return;
+  }
   e.hp -= 1;
   e.flash = 0.14;
   knockEnemy(e, fromX, fromY, 270);
@@ -216,7 +288,39 @@ function resolveSnap(world) {
       hitAny = true;
     }
   }
-  if (world.boss) {
+  if (world.boss && world.boss.kind === 'kingcrab' && world.boss.phase === 'stuck' && !world.boss.defeated) {
+    const boss = world.boss;
+    const dx = boss.x - crab.x;
+    const dy = boss.y - crab.y;
+    const d = Math.hypot(dx, dy);
+    let diff = Math.abs(Math.atan2(dy, dx) - crab.facing);
+    if (diff > Math.PI) diff = Math.PI * 2 - diff;
+    if (d <= TUNING.snapRange + boss.r && diff <= arc + 0.15) {
+      boss.hp -= 1;
+      boss.flash = 0.16;
+      boss.phase = 'recover';
+      boss.phaseT = 0;
+      hitAny = true;
+      world.combo.chain += 1;
+      recomputeMult(world);
+      refreshCombo(world);
+      world.hitStop = Math.max(world.hitStop, 0.1);
+      world.trauma = Math.min(1, world.trauma + 0.55);
+      burstSand(world.fx, world.rng, boss.x, boss.y, 26);
+      burstSparkle(world.fx, world.rng, boss.x, boss.y, 14);
+      addRing(world.fx, boss.x, boss.y, 110, '#ffd166', 7);
+      addPopup(world.fx, boss.x, boss.y - 90, 'KING SNAPPED!', '#ffd166', 32);
+      world.events.push('boss-hit');
+      if (boss.hp <= 0) {
+        boss.defeated = true;
+        world.stats.bossWins += 1;
+        addScore(world, KING_CRAB_SCORE, boss.x, boss.y, `KING CRAB DOWN +${KING_CRAB_SCORE}`, 36);
+        burstSand(world.fx, world.rng, boss.x, boss.y, 40);
+        world.events.push('boss-down');
+      }
+    }
+  }
+  if (world.boss && world.boss.kind === 'octopus') {
     for (const t of world.boss.tentacles) {
       if (t.phase !== 'stuck' || t.snapped) continue;
       const dx = t.x - crab.x;
@@ -242,6 +346,7 @@ function resolveSnap(world) {
         world.events.push('boss-hit');
         if (world.boss.hp <= 0) {
           world.boss.defeated = true;
+          world.stats.bossWins += 1;
           addScore(world, BOSS_SCORE, t.x, t.y, `OCTOPUS DOWN +${BOSS_SCORE}`, 36);
           burstInk(world.fx, world.rng, t.x, t.y, 30);
           world.events.push('boss-down');
@@ -274,18 +379,22 @@ function stepSpawning(world, dt) {
     w.t -= dt;
     if (w.t <= 0) {
       world.warnings.splice(i, 1);
-      world.enemies.push(createEnemy(w.type, w.x, w.y, world.wave, world.rng));
+      world.enemies.push(createEnemy(w.type, w.x, w.y, world.wave, world.rng, modifierSpeedMult(world.modifier)));
       burstSplash(world.fx, world.rng, w.x, w.y, 10);
     }
   }
   if (isBossWave(world.wave)) {
-    // the octopus calls in minions so the boss wave stays crowded
+    // bosses call in help so the wave stays crowded: the octopus summons
+    // mixed minions, the King Crab posts hermit guards (cap 3)
     if (world.boss && !world.boss.defeated) {
       world.boss.minionTimer -= dt;
       const alive = world.enemies.length + world.warnings.length;
-      if (world.boss.minionTimer <= 0 && alive < 5) {
-        world.boss.minionTimer = 4.2;
-        const type = world.rng.pick(['hermit', 'hermit', 'starfish', 'gull', 'jelly']);
+      const cap = world.boss.kind === 'kingcrab' ? 3 : 5;
+      if (world.boss.minionTimer <= 0 && alive < cap) {
+        world.boss.minionTimer = world.boss.kind === 'kingcrab' ? 5.0 : 4.2;
+        const type = world.boss.kind === 'kingcrab'
+          ? 'hermit'
+          : world.rng.pick(['hermit', 'hermit', 'starfish', 'gull', 'jelly']);
         queueSpawn(world, type, radii);
         world.events.push('minion');
       }
@@ -297,7 +406,7 @@ function stepSpawning(world, dt) {
   const remaining = world.quota - world.killsThisWave - alive;
   if (world.spawnTimer <= 0 && alive < TUNING.aliveCap && remaining > 0) {
     world.spawnTimer = spawnIntervalForWave(world.wave) * world.rng.range(0.7, 1.2);
-    const type = pickEnemyType(world.rng, world.wave);
+    const type = pickEnemyType(world.rng, world.wave, world.modifier);
     // hermits arrive in packs of three from wave 2: the cove fills fast
     if (type === 'hermit' && world.wave >= 2 && remaining >= 3 && alive + 3 <= TUNING.aliveCap && world.rng.chance(0.5)) {
       const a = queueSpawn(world, 'hermit', radii);
@@ -312,10 +421,12 @@ function stepSpawning(world, dt) {
 
 function stepSurge(world, dt) {
   const surge = world.surge;
-  if (world.waveState === 'active' && !surge.fired) {
+  if (world.waveState === 'active' && surge.count < surge.total && surge.activeT <= 0) {
     surge.countdown -= dt;
     if (surge.countdown <= 0) {
       surge.fired = true;
+      surge.count += 1;
+      surge.countdown = world.rng.range(8, 12);
       surge.activeT = TUNING.surgeSeconds;
       const radii = islandRadii(world);
       for (let i = 0; i < 3; i++) {
@@ -334,6 +445,10 @@ function stepSurge(world, dt) {
   }
   if (surge.activeT > 0) {
     surge.activeT -= dt;
+    if (surge.activeT <= 0 && !world.gameOver) {
+      // rode out the whole surge: the Tide Rider feat counts it
+      world.stats.surgesSurvived += 1;
+    }
     surge.blend = Math.min(1, surge.blend + dt * 1.6);
   } else {
     surge.blend = Math.max(0, surge.blend - dt * 1.6);
@@ -368,9 +483,10 @@ function stepPearls(world, dt) {
     const distCrab = Math.hypot(p.x - crab.x, p.y - crab.y);
     if (distCrab < 38 && !isBurrowed(crab)) {
       const edge = ellipseDist(p.x, p.y, radii.rx, radii.ry) > TUNING.edgePearlAt;
-      const points = TUNING.pearlBase * world.combo.mult * (edge ? 3 : 1);
+      const points = Math.round(TUNING.pearlBase * world.combo.mult * (edge ? 3 : 1) * modifierScoreMult(world.modifier));
       world.pearls += 1;
       world.wavePearls += 1;
+      if (edge) world.stats.edgePearls += 1;
       refreshCombo(world, 2);
       addScore(world, points, p.x, p.y, edge ? `EDGE PEARL x3 +${points}` : `+${points}`, edge ? 32 : 26);
       burstSparkle(world.fx, world.rng, p.x, p.y, 12);
@@ -384,17 +500,39 @@ function stepPearls(world, dt) {
   }
 }
 
+// TIDE PUSH: the whole cove shoves outward — every intruder is knocked
+// to the rim and the tide drags on them for two seconds.
+export function applyTidePush(world) {
+  const radii = islandRadii(world);
+  for (const e of world.enemies) {
+    const dx = e.x - ISLAND.cx;
+    const dy = e.y - ISLAND.cy;
+    const d = Math.hypot(dx, dy) || 1;
+    e.x = ISLAND.cx + (dx / d) * radii.rx * 0.93;
+    e.y = ISLAND.cy + (dy / d) * radii.ry * 0.93;
+    knockEnemy(e, ISLAND.cx, ISLAND.cy, 320);
+    if (e.type === 'moray') { e.homeX = e.x; e.homeY = e.y; }
+  }
+  world.tideSlow = 2;
+  addRing(world.fx, ISLAND.cx, ISLAND.cy, Math.min(radii.rx, radii.ry), '#4ecdc4', 10);
+  burstSplash(world.fx, world.rng, world.crab.x, world.crab.y, 24);
+  world.trauma = Math.min(1, world.trauma + 0.35);
+  world.events.push('tide-push');
+}
+
 function stepPowerups(world, dt) {
   const crab = world.crab;
-  for (const key of ['double', 'magnet', 'slow']) {
+  for (const key of ['double', 'magnet', 'slow', 'frenzy']) {
     world.active[key] = Math.max(0, world.active[key] - dt);
   }
+  world.tideSlow = Math.max(0, world.tideSlow - dt);
   for (let i = world.powerups.length - 1; i >= 0; i--) {
     const p = world.powerups[i];
     p.age += dt;
     if (p.age > 12) { world.powerups.splice(i, 1); continue; }
     if (Math.hypot(p.x - crab.x, p.y - crab.y) < 40 && !isBurrowed(crab)) {
       if (p.kind === 'shield') world.active.shield = true;
+      else if (p.kind === 'tidepush') applyTidePush(world);
       else world.active[p.kind] = POWERUPS[p.kind].time;
       addPopup(world.fx, p.x, p.y - 32, POWERUPS[p.kind].label + '!', POWERUPS[p.kind].color, 28);
       burstSparkle(world.fx, world.rng, p.x, p.y, 16);
@@ -441,14 +579,16 @@ export function stepWorld(world, input, dt) {
   if (world.chainBanner.t > 0) world.chainBanner.t -= dt;
   stepSurge(world, dt);
   const radii = islandRadii(world);
+  world.radiiCache = radii;
 
   if (world.waveState === 'banner') {
     world.bannerTimer -= dt;
     if (world.bannerTimer <= 0) world.waveState = 'active';
   }
 
-  const slowScale = world.active.slow > 0 ? TUNING.slowFactor : 1;
-  stepCrab(world.crab, input, dt, radii, world.active.double > 0);
+  const slowScale = (world.active.slow > 0 ? TUNING.slowFactor : 1) * (world.tideSlow > 0 ? 0.5 : 1);
+  world.crab.frenzy = world.active.frenzy > 0;
+  stepCrab(world.crab, input, dt, radii, world.active.double > 0 || world.active.frenzy > 0);
   if (world.crab.snapFresh) resolveSnap(world);
   if (world.crab.burrowTimer > 0 && world.rng.chance(0.6)) {
     // sand kick while burrowing, rolled on the world stream so replays stay identical
@@ -468,6 +608,12 @@ export function stepWorld(world, input, dt) {
       hurtCrab(world, e.cause, e.x, e.y);
     } else if (e.type === 'gull') {
       if (e.phase === 'dive' && contact) hurtCrab(world, e.cause, e.x, e.y);
+    } else if (e.type === 'moray') {
+      // the eel only bites mid-lunge; at the edge it is still in the water
+      if (e.phase === 'lunge' && contact) hurtCrab(world, e.cause, e.x, e.y);
+    } else if (e.type === 'puffer') {
+      if (e.phase === 'pop' && d < e.popR) hurtCrab(world, e.cause, e.x, e.y);
+      else if (e.phase !== 'pop' && contact) hurtCrab(world, e.cause, e.x, e.y);
     } else if (contact) {
       hurtCrab(world, e.cause, e.x, e.y);
     }
@@ -475,10 +621,11 @@ export function stepWorld(world, input, dt) {
     const grazeDist = e.r + hurt.r + TUNING.grazeBand;
     if (!e.grazed && d >= e.r + hurt.r && d < grazeDist && world.crab.invuln <= 0 && !isBurrowed(world.crab)) {
       const toward = (e.vx * (hurt.x - e.x) + e.vy * (hurt.y - e.y)) > 0;
-      if (toward || e.type === 'gull' || (e.type === 'starfish' && e.phase === 'dash')) {
+      if (toward || e.type === 'gull' || (e.type === 'starfish' && e.phase === 'dash') || (e.type === 'moray' && e.phase === 'lunge')) {
         e.grazed = true;
+        world.stats.grazes += 1;
         refreshCombo(world, Math.min(TUNING.comboWindow, world.combo.timer + 0.7));
-        addScore(world, 45 * world.combo.mult, e.x, e.y - 12, 'GRAZE', 22);
+        addScore(world, Math.round(45 * world.combo.mult * modifierScoreMult(world.modifier)), e.x, e.y - 12, 'GRAZE', 22);
         world.events.push('graze');
       }
     }
@@ -490,6 +637,20 @@ export function stepWorld(world, input, dt) {
     const bossEvents = stepBoss(world.boss, world, dt * slowScale);
     for (const ev of bossEvents) {
       world.events.push(ev);
+      if (ev === 'kc-stuck') {
+        burstSand(world.fx, world.rng, world.boss.x, world.boss.y, 30);
+        addRing(world.fx, world.boss.x, world.boss.y, 100, '#ffd166', 7);
+        addPopup(world.fx, world.boss.x, world.boss.y - 100, 'STUCK — SNAP HIM!', '#ffd166', 30);
+        world.trauma = Math.min(1, world.trauma + 0.4);
+      }
+      if (ev === 'kc-charge') {
+        burstSand(world.fx, world.rng, world.boss.x, world.boss.y, 18);
+        world.trauma = Math.min(1, world.trauma + 0.25);
+      }
+      if (ev === 'boss-phase2') {
+        addPopup(world.fx, ISLAND.cx, ISLAND.cy - 210, 'OCTOPUS PHASE II!', '#c9a0ff', 36);
+        world.trauma = Math.min(1, world.trauma + 0.3);
+      }
       if (ev === 'tentacle-slam') {
         const t = world.boss.tentacles.find((x) => x.phase === 'slam');
         if (t) {
@@ -503,6 +664,13 @@ export function stepWorld(world, input, dt) {
         }
       }
       if (ev === 'ink' && world.boss.ink) burstInk(world.fx, world.rng, world.boss.ink.x, world.boss.ink.y, 26);
+    }
+    // the King Crab's body hurts while he circles or charges, never while stuck
+    if (world.boss.kind === 'kingcrab' && world.boss.phase !== 'stuck') {
+      const bd = Math.hypot(world.boss.x - hurt.x, world.boss.y - hurt.y);
+      if (bd < world.boss.r + hurt.r) {
+        hurtCrab(world, world.boss.cause, world.boss.x, world.boss.y);
+      }
     }
   }
 
@@ -518,13 +686,15 @@ export function stepWorld(world, input, dt) {
   }
 
   checkWaveClear(world);
+  checkFeats(world);
+  stepFeats(world, dt);
   stepFx(world.fx, dt);
   return world;
 }
 
 // Staging helpers for screenshots and tests: place real entities without faking draws.
 export function addEnemyAt(world, type, x, y) {
-  const e = createEnemy(type, x, y, world.wave, world.rng);
+  const e = createEnemy(type, x, y, world.wave, world.rng, modifierSpeedMult(world.modifier));
   world.enemies.push(e);
   return e;
 }
@@ -544,6 +714,10 @@ export function stateHash(world) {
     world.score, world.lives, world.wave, world.pearls, world.totalKills, world.combo.chain,
     Math.round(world.crab.x * 10), Math.round(world.crab.y * 10),
     world.enemies.length, world.boss ? world.boss.hp : -1,
+    world.boss ? world.boss.kind : 'none',
+    world.modifier ? world.modifier.id : 'none',
+    world.feats ? world.feats.unlocked.length : 0,
+    world.stats ? world.stats.grazes + world.stats.edgePearls : 0,
   ];
   for (const e of world.enemies) parts.push(e.type, Math.round(e.x), Math.round(e.y), e.hp);
   let h = 2166136261;

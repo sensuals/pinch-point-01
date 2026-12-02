@@ -3,7 +3,7 @@
 
 export const VIEW = { w: 1280, h: 800 };
 
-export const ISLAND = { cx: 640, cy: 452, rx: 528, ry: 318 };
+export const ISLAND = { cx: 640, cy: 442, rx: 540, ry: 336 };
 
 export const PALETTE = {
   waterDeep: '#075e7d',
@@ -28,6 +28,14 @@ export const PALETTE = {
   starfish: '#ff8c42',
   starfishDark: '#d96a1e',
   seaweed: '#2e9e6b',
+  moray: '#2f9e5f',
+  morayDark: '#17603a',
+  morayBelly: '#cdeeb0',
+  puffer: '#f2c14e',
+  pufferDark: '#c98f1d',
+  kingCrab: '#8a3ffc',
+  kingCrabDark: '#5b21b6',
+  kingGold: '#ffd166',
 };
 
 export const TUNING = {
@@ -51,7 +59,8 @@ export const TUNING = {
   grazeBand: 28,
   pearlBase: 150,
   edgePearlAt: 0.82,
-  extraShellEvery: 60000,
+  extraShellEvery: 90000,
+  chainCap: 12,
   maxLives: 5,
   startLives: 3,
   slowFactor: 0.6,
@@ -65,17 +74,24 @@ export const ENEMY_TYPES = {
   jelly: { hp: 2, r: 26, speed: 52, score: 660, pearlChance: 0.5, label: 'JELLYFISH', cause: 'STUNG BY A JELLYFISH' },
   urchin: { hp: 2, r: 24, speed: 64, score: 780, pearlChance: 1, label: 'URCHIN', cause: 'PRICKED BY AN URCHIN' },
   starfish: { hp: 1, r: 23, speed: 78, score: 600, pearlChance: 0.7, label: 'STARFISH', cause: 'DASHED BY A STARFISH' },
+  moray: { hp: 2, r: 24, speed: 60, score: 720, pearlChance: 0.8, label: 'MORAY EEL', cause: 'BITTEN BY A MORAY EEL' },
+  puffer: { hp: 1, r: 24, speed: 46, score: 660, pearlChance: 0.5, label: 'PUFFER', cause: 'PRICKED BY A PUFFER POP' },
 };
 
 export const BOSS_CAUSE = 'SLAMMED BY THE OCTOPUS';
 export const BOSS_SNAPS_TO_WIN = 6;
 export const BOSS_SCORE = 6000;
+export const KING_CRAB_CAUSE = 'CRUSHED BY THE KING CRAB';
+export const KING_CRAB_SNAPS_TO_WIN = 8;
+export const KING_CRAB_SCORE = 9000;
 
 export const POWERUPS = {
   shield: { label: 'BUBBLE SHIELD', color: '#7fd8ff', letter: 'S', time: 0 },
   double: { label: 'DOUBLE SNAP', color: '#ffd166', letter: 'D', time: 10 },
   magnet: { label: 'PEARL MAGNET', color: '#f7a8ff', letter: 'M', time: 10 },
   slow: { label: 'SLOW TIDE', color: '#9be7c4', letter: 'T', time: 6 },
+  frenzy: { label: 'CLAW FRENZY', color: '#ff7a3c', letter: 'F', time: 8 },
+  tidepush: { label: 'TIDE PUSH', color: '#4ecdc4', letter: 'P', time: 0 },
 };
 
 export function islandFactorForWave(wave) {
@@ -95,6 +111,23 @@ export function isBossWave(wave) {
   return wave % 5 === 0;
 }
 
+// Two bosses alternate: the octopus on 5, 15, 25..., the King Crab on
+// 10, 20, 30... Every fifth wave is a boss wave either way.
+export function bossKindForWave(wave) {
+  if (!isBossWave(wave)) return null;
+  return wave % 10 === 0 ? 'kingcrab' : 'octopus';
+}
+
+export function bossNameForWave(wave) {
+  return bossKindForWave(wave) === 'kingcrab' ? 'KING CRAB' : 'OCTOPUS';
+}
+
+export function nextBossInfo(wave) {
+  let w = Math.max(5, wave + 1);
+  while (!isBossWave(w)) w += 1;
+  return { wave: w, kind: bossKindForWave(w), name: bossNameForWave(w) };
+}
+
 export function spawnIntervalForWave(wave) {
   return Math.max(0.34, 1.08 - 0.09 * wave);
 }
@@ -103,13 +136,16 @@ export function enemySpeedScale(wave) {
   return Math.min(1.65, 1 + 0.045 * (wave - 1));
 }
 
-export function pickEnemyType(rng, wave) {
+export function pickEnemyType(rng, wave, modifier = null) {
+  const gullBoost = modifier && modifier.id === 'gullstorm' ? 2 : 1;
   const weights = [
     ['hermit', 9],
-    ['gull', wave >= 2 ? 3 + wave * 0.4 : 0],
+    ['gull', wave >= 2 ? (3 + wave * 0.4) * gullBoost : 0],
     ['jelly', wave >= 3 ? 2 + wave * 0.3 : 0],
     ['urchin', wave >= 4 ? 1.5 + wave * 0.25 : 0],
     ['starfish', wave >= 3 ? 2 + wave * 0.3 : 0],
+    ['moray', wave >= 3 ? 1.6 + wave * 0.22 : 0],
+    ['puffer', wave >= 4 ? 1.6 + wave * 0.22 : 0],
   ];
   let total = 0;
   for (const [, w] of weights) total += w;

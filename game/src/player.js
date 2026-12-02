@@ -122,7 +122,7 @@ export function drawCrab(ctx, crab, time) {
   const burrowed = isBurrowed(crab);
   ctx.save();
   ctx.translate(crab.x, crab.y);
-  ctx.scale(1.3, 1.3);
+  ctx.scale(1.5, 1.5);
   if (crab.invuln > 0 && !burrowed && Math.floor(time * 14) % 2 === 0) ctx.globalAlpha = 0.45;
 
   // warm glow + soft shadow so the hero reads against the sand at any size
@@ -225,13 +225,23 @@ export function drawCrab(ctx, crab, time) {
     ctx.fill();
   }
 
-  // claws: the snapping claw lunges forward while snapTimer runs
+  // claws: the snapping claw lunges forward while snapTimer runs;
+  // Claw Frenzy sets them glowing orange and a touch larger
   const snapping = crab.snapTimer > 0;
   for (const side of [-1, 1]) {
     const isSnapSide = snapping && side === crab.snapSide;
     const lunge = isSnapSide ? 20 : 0;
     const open = isSnapSide ? 0.25 : 0.65;
-    drawClaw(ctx, side * 27, -24 - lunge, side * 0.5 - Math.PI / 2 + (isSnapSide ? -side * 0.25 : 0), isSnapSide ? 15 : 12.5, open);
+    if (crab.frenzy) {
+      ctx.save();
+      ctx.globalAlpha = 0.35 + Math.sin(time * 10 + side) * 0.12;
+      ctx.fillStyle = '#ff7a3c';
+      ctx.beginPath();
+      ctx.arc(side * 27, -24 - lunge, 21, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    drawClaw(ctx, side * 27, -24 - lunge, side * 0.5 - Math.PI / 2 + (isSnapSide ? -side * 0.25 : 0), (isSnapSide ? 15 : 12.5) * (crab.frenzy ? 1.18 : 1), open);
   }
 
   ctx.restore();

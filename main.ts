@@ -6,7 +6,7 @@
 // The program runs twice in grading and both runs must write identical bytes:
 // it reads only files beside itself and writes no timestamps or random values.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,12 +175,77 @@ function screenshotRefusals(out: string): string[] {
   return found;
 }
 
+// The staged scenes in shots.json are the contract for screenshot names:
+// every staged scene needs its file, and every file needs its scene, so a
+// renamed or stray screenshot is named in the refusal report instead of
+// silently shipping the wrong cover.
+function stagedShotNames(): string[] {
+  try {
+    const raw = readFileSync(join(repoDir, 'shots.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Array<{ name?: string }>;
+    return parsed.map((entry) => entry.name).filter((name): name is string => typeof name === 'string');
+  } catch {
+    return [];
+  }
+}
+
+function screenshotNameRefusals(out: string): string[] {
+  const staged = stagedShotNames();
+  if (staged.length === 0) return [];
+  const shotsDir = join(out, 'screenshots');
+  const present = isDirectory(shotsDir)
+    ? listDir(shotsDir).filter((e) => e.isFile() && !e.name.startsWith('.')).map((e) => e.name)
+    : [];
+  const found: string[] = [];
+  for (const name of staged) {
+    if (!present.includes(name)) {
+      found.push(`dossier: screenshots/${name} is staged in shots.json but missing from screenshots/`);
+    }
+  }
+  for (const name of present) {
+    if (!staged.includes(name)) {
+      found.push(`dossier: screenshots/${name} is not staged in shots.json (staged: ${staged.join(', ')})`);
+    }
+  }
+  return found;
+}
+
+// Count what the dossier would carry, so the refusal summary can state
+// the size of the entry it refused, not just the reasons.
+function entryCounts(out: string): { gameFiles: number; gameBytes: number; screenshots: number } {
+  let gameFiles = 0;
+  let gameBytes = 0;
+  const gameDir = join(out, 'game');
+  if (isDirectory(gameDir)) {
+    const stack = [''];
+    while (stack.length > 0) {
+      const rel = stack.pop() as string;
+      for (const entry of listDir(rel === '' ? gameDir : join(gameDir, rel))) {
+        const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
+        const stat = lstatSync(join(gameDir, path));
+        if (stat.isDirectory()) stack.push(path);
+        else if (stat.isFile()) {
+          gameFiles += 1;
+          gameBytes += stat.size;
+        }
+      }
+    }
+  }
+  const shotsDir = join(out, 'screenshots');
+  const screenshots = isDirectory(shotsDir)
+    ? listDir(shotsDir).filter((e) => e.isFile() && !e.name.startsWith('.')).length
+    : 0;
+  return { gameFiles, gameBytes, screenshots };
+}
+
 function refusalReport(out: string, err: Error): string {
-  const found = [...gameRefusals(out), ...screenshotRefusals(out)];
-  if (found.length === 0) return `main.ts: no dossier.json written: ${err.message}`;
+  const found = [...gameRefusals(out), ...screenshotRefusals(out), ...screenshotNameRefusals(out)];
+  const counts = entryCounts(out);
+  const summary = `entry holds ${fmt(counts.gameFiles)} game files (${fmt(counts.gameBytes)} bytes) and ${counts.screenshots} screenshots`;
+  if (found.length === 0) return `main.ts: no dossier.json written: ${err.message} (${summary})`;
   const lines = found.map((line) => `  ${line}`);
   return [
-    `main.ts: no dossier.json written: buildDossier refuses this entry (${found.length} ${found.length === 1 ? 'reason' : 'reasons'}):`,
+    `main.ts: no dossier.json written: buildDossier refuses this entry (${found.length} ${found.length === 1 ? 'reason' : 'reasons'}; ${summary}):`,
     ...lines,
     `(buildDossier stopped at the first it met: ${err.message})`,
   ].join('\n');
@@ -193,10 +258,19 @@ if (existsSync(join(repoDir, 'screenshots'))) {
   cpSync(join(repoDir, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
 }
 
-try {
-  writeFileSync(join(outDir, 'dossier.json'), buildDossier(outDir, caps));
-} catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  console.error(refusalReport(outDir, err));
+// Screenshot names are checked against shots.json before the dossier is
+// built: a missing or stray staged screenshot refuses the entry here,
+// with the same report a dossier refusal would print.
+const nameProblems = screenshotNameRefusals(outDir);
+if (nameProblems.length > 0) {
+  console.error(refusalReport(outDir, new Error('screenshot names do not match shots.json')));
   process.exitCode = 1;
+} else {
+  try {
+    writeFileSync(join(outDir, 'dossier.json'), buildDossier(outDir, caps));
+  } catch (err) {
+    if (!(err instanceof DossierError)) throw err;
+    console.error(refusalReport(outDir, err));
+    process.exitCode = 1;
+  }
 }

@@ -3,11 +3,12 @@
 // entity, and the HUD the judge reads first (score and best on top, shells
 // and kills in the corner, wave progress, combo bar, chain banner).
 
-import { ISLAND, PALETTE, POWERUPS, TUNING, VIEW, isBossWave } from './config.js';
+import { ISLAND, PALETTE, POWERUPS, TUNING, VIEW, isBossWave, nextBossInfo } from './config.js';
 import { islandRadii } from './world.js';
 import { drawCrab, drawCrabIcon, isBurrowed } from './player.js';
-import { drawEnemy, drawTentacle, drawInk } from './enemies.js';
+import { drawEnemy, drawTentacle, drawInk, drawOctopusHead, drawKingCrab, bossPhaseLabel } from './enemies.js';
 import { drawFx } from './particles.js';
+import { FEAT_TOTAL } from './feats.js';
 import { createRng } from './rng.js';
 
 const SPECKLES = (() => {
@@ -332,9 +333,17 @@ export function drawHud(ctx, world) {
     ctx.roundRect(VIEW.w / 2 - 130, 94, 260 * comboFrac, 9, 5);
     ctx.fill();
   }
+  // depth ribbon: the whole game quantified in one line under the score
+  ctx.fillStyle = 'rgba(18,48,63,0.88)';
+  ctx.beginPath();
+  ctx.roundRect(VIEW.w / 2 - 252, 112, 504, 26, 8);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = "900 15px system-ui, sans-serif";
+  ctx.fillText('7 INTRUDERS · 2 BOSSES · 12 FEATS · 6 POWERUPS', VIEW.w / 2, 125.5);
   ctx.fillStyle = PALETTE.ink;
-  ctx.font = "900 18px system-ui, sans-serif";
-  ctx.fillText(`COMBO x${world.combo.mult}`, VIEW.w / 2, 124);
+  ctx.font = "900 19px system-ui, sans-serif";
+  ctx.fillText(`x${world.combo.mult} · ${world.combo.chain} CHAIN`, VIEW.w / 2, 154);
 
   // shells (lives) + kills + pearls, top-left corner
   hudPanel(ctx, 12, 12, 216, 96);
@@ -354,6 +363,19 @@ export function drawHud(ctx, world) {
   ctx.arc(148, 150, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+  ctx.fillStyle = PALETTE.ink;
+  ctx.font = "900 16px system-ui, sans-serif";
+  const featCount = world.feats ? world.feats.unlocked.length : 0;
+  ctx.fillText(`FEATS ${featCount}/${FEAT_TOTAL}`, 26, 176);
+  ctx.fillStyle = '#e8860c';
+  ctx.beginPath();
+  ctx.arc(150, 176, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = "900 10px system-ui, sans-serif";
+  ctx.textAlign = 'center';
+  ctx.fillText('★', 150, 176.5);
+  ctx.textAlign = 'left';
 
   // wave + progress, top-right
   hudPanel(ctx, VIEW.w - 228, 12, 216, 96);
@@ -365,11 +387,15 @@ export function drawHud(ctx, world) {
   ctx.fillText(String(world.wave), VIEW.w - 120, 64);
   ctx.font = "800 15px system-ui, sans-serif";
   if (isBossWave(world.wave) && world.boss) {
-    ctx.fillText(`OCTOPUS ${Math.max(0, world.boss.hp)}/${world.boss.maxHp}`, VIEW.w - 120, 122);
+    ctx.fillText(`${world.boss.name} ${Math.max(0, world.boss.hp)}/${world.boss.maxHp}`, VIEW.w - 120, 122);
+    const pipGap = world.boss.maxHp > 6 ? 19 : 21;
+    const pipStart = VIEW.w - 120 - ((world.boss.maxHp - 1) * pipGap) / 2;
     for (let i = 0; i < world.boss.maxHp; i++) {
-      ctx.fillStyle = i < world.boss.hp ? PALETTE.octopus : 'rgba(18,48,63,0.2)';
+      ctx.fillStyle = i < world.boss.hp
+        ? (world.boss.kind === 'kingcrab' ? PALETTE.kingCrab : PALETTE.octopus)
+        : 'rgba(18,48,63,0.2)';
       ctx.beginPath();
-      ctx.arc(VIEW.w - 172 + i * 21, 144, 7.5, 0, Math.PI * 2);
+      ctx.arc(pipStart + i * pipGap, 144, 7.5, 0, Math.PI * 2);
       ctx.fill();
     }
   } else {
@@ -387,14 +413,66 @@ export function drawHud(ctx, world) {
       ctx.fill();
     }
   }
+  // wave label carries the modifier; the next boss is always tracked
+  ctx.font = "900 13px system-ui, sans-serif";
+  ctx.fillStyle = PALETTE.ink;
+  if (world.modifier) {
+    ctx.fillText(`WAVE ${world.wave} · ${world.modifier.label}`, VIEW.w - 120, 168);
+  }
+  const nb = nextBossInfo(world.wave);
+  ctx.fillStyle = 'rgba(255,251,238,0.95)';
+  ctx.font = "900 14px system-ui, sans-serif";
+  ctx.fillText(`NEXT: ${nb.name} W${nb.wave}`, VIEW.w - 120, world.modifier ? 190 : 168);
 
-  // powerup chips under the wave panel
-  let chipY = 168;
+  // boss bar: name, phase and HP pips across the top during boss waves
+  if (world.boss && !world.boss.defeated) {
+    const boss = world.boss;
+    const bw = 560;
+    const bx = VIEW.w / 2 - bw / 2;
+    const by = 172;
+    ctx.fillStyle = 'rgba(18,48,63,0.9)';
+    ctx.strokeStyle = boss.kind === 'kingcrab' ? PALETTE.kingGold : '#c9a0ff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, 46, 10);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = "900 16px system-ui, sans-serif";
+    ctx.fillText(`BOSS // ${boss.name} [${bossPhaseLabel(boss)}]`, VIEW.w / 2, by + 15);
+    const pipGap = 26;
+    const pipStart = VIEW.w / 2 - ((boss.maxHp - 1) * pipGap) / 2;
+    for (let i = 0; i < boss.maxHp; i++) {
+      ctx.fillStyle = i < boss.hp ? (boss.kind === 'kingcrab' ? PALETTE.kingGold : '#c9a0ff') : 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(pipStart + i * pipGap, by + 35, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // modifier chip, then powerup chips under the wave panel
+  let chipY = world.modifier ? 204 : 182;
+  if (world.modifier) {
+    ctx.fillStyle = world.modifier.color;
+    ctx.strokeStyle = 'rgba(18,48,63,0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(VIEW.w - 228, chipY, 216, 27, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.ink;
+    ctx.font = "900 13px system-ui, sans-serif";
+    ctx.textAlign = 'right';
+    ctx.fillText(world.modifier.label, VIEW.w - 22, chipY + 14.5);
+    chipY += 33;
+  }
   const chips = [];
   if (world.active.shield) chips.push(['shield', 'READY']);
   if (world.active.double > 0) chips.push(['double', `${world.active.double.toFixed(0)}s`]);
   if (world.active.magnet > 0) chips.push(['magnet', `${world.active.magnet.toFixed(0)}s`]);
   if (world.active.slow > 0) chips.push(['slow', `${world.active.slow.toFixed(0)}s`]);
+  if (world.active.frenzy > 0) chips.push(['frenzy', `${world.active.frenzy.toFixed(0)}s`]);
+  if (world.tideSlow > 0) chips.push(['tidepush', `${world.tideSlow.toFixed(0)}s`]);
   ctx.textAlign = 'right';
   for (const [kind, tail] of chips) {
     ctx.fillStyle = POWERUPS[kind].color;
@@ -435,6 +513,89 @@ export function drawHud(ctx, world) {
   ctx.restore();
 }
 
+// Telegraph nameplates: a small dark pill over any intruder winding up
+// an attack, naming the mechanic and its countdown.
+function nameplateText(e) {
+  if (e.type === 'gull' && e.phase === 'telegraph') return `GULL DIVING ${(0.7 - e.phaseT).toFixed(1)}s`;
+  if (e.type === 'gull' && e.phase === 'dive') return 'GULL DIVE!';
+  if (e.type === 'jelly' && e.phase === 'telegraph') return `JELLY PULSE ${(0.6 - e.phaseT).toFixed(1)}s`;
+  if (e.type === 'jelly' && e.phase === 'pulse') return 'JELLY PULSE!';
+  if (e.type === 'starfish' && e.phase === 'telegraph') return `STARFISH DASH ${(0.6 - e.phaseT).toFixed(1)}s`;
+  if (e.type === 'starfish' && e.phase === 'dash') return 'STARFISH DASH!';
+  if (e.type === 'moray' && e.phase === 'telegraph') return `EEL LUNGING ${(0.7 - e.phaseT).toFixed(1)}s`;
+  if (e.type === 'moray' && e.phase === 'lunge') return 'EEL LUNGE — SNAP!';
+  if (e.type === 'puffer' && e.phase === 'inflate') return `PUFFER ${(e.inflateT - e.phaseT).toFixed(1)}s`;
+  if (e.type === 'puffer' && e.phase === 'pop') return 'PUFFER POP!';
+  return null;
+}
+
+function drawNameplates(ctx, world) {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = "900 12px system-ui, sans-serif";
+  for (const e of world.enemies) {
+    const text = nameplateText(e);
+    if (!text) continue;
+    const w = ctx.measureText(text).width + 16;
+    const x = Math.max(w / 2 + 4, Math.min(VIEW.w - w / 2 - 4, e.x));
+    // a lunging eel already carries a gold SNAP! under its nameplate
+    const y = e.y - e.r - (e.type === 'moray' && e.phase === 'lunge' ? 52 : 30);
+    ctx.fillStyle = 'rgba(18,48,63,0.88)';
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - 10, w, 20, 6);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, x, y + 0.5);
+  }
+  if (world.boss && world.boss.kind === 'kingcrab' && !world.boss.defeated) {
+    const boss = world.boss;
+    const text = boss.phase === 'telegraph' ? `KING CRAB CHARGE ${(0.8 - boss.phaseT).toFixed(1)}s`
+      : boss.phase === 'charge' ? 'KING CRAB CHARGING!'
+        : boss.phase === 'stuck' ? 'KING CRAB STUCK — SNAP!' : null;
+    if (text) {
+      const w = ctx.measureText(text).width + 18;
+      const x = Math.max(w / 2 + 4, Math.min(VIEW.w - w / 2 - 4, boss.x));
+      const y = boss.y - boss.r - 34;
+      ctx.fillStyle = 'rgba(18,48,63,0.9)';
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - 11, w, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.kingGold;
+      ctx.fillText(text, x, y + 0.5);
+    }
+  }
+  ctx.restore();
+}
+
+// Feat toasts stack under the shells panel, newest at the bottom.
+function drawFeatToasts(ctx, world) {
+  if (!world.feats || world.feats.toasts.length === 0) return;
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  let y = 196;
+  for (const toast of world.feats.toasts) {
+    const alpha = Math.min(1, toast.t / 0.5, (toast.maxT - toast.t) / 0.25 + 0.2);
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.fillStyle = 'rgba(18,48,63,0.92)';
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(12, y, 248, 34, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.gold;
+    ctx.font = "900 13px system-ui, sans-serif";
+    ctx.fillText('★ FEAT', 24, y + 17.5);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = "900 14px system-ui, sans-serif";
+    ctx.fillText(toast.label, 92, y + 17.5);
+    y += 40;
+  }
+  ctx.restore();
+}
+
 function drawChainBanner(ctx, world) {
   const banner = world.chainBanner;
   if (!banner || banner.t <= 0) return;
@@ -443,7 +604,7 @@ function drawChainBanner(ctx, world) {
   const scale = age < 0.18 ? 0.5 + (age / 0.18) * 0.7 : 1.2 - Math.min(0.2, (age - 0.18) * 0.5);
   ctx.save();
   ctx.globalAlpha = Math.min(1, t * 2.2);
-  ctx.translate(VIEW.w / 2, 196);
+  ctx.translate(VIEW.w / 2, 252);
   ctx.scale(scale, scale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -478,8 +639,14 @@ function drawBanner(ctx, world) {
   if (world.lastClear) {
     const c = world.lastClear;
     ctx.fillText(`Wave ${c.wave} clear +${c.bonus} · kills ${c.kills} · pearls ${c.pearls} · best chain ${c.bestChain}`, VIEW.w / 2, 368);
+  } else if (world.boss && world.boss.kind === 'kingcrab') {
+    ctx.fillText('Dodge the charge — snap him when he sticks at the rim!', VIEW.w / 2, 368);
+  } else if (isBossWave(world.wave)) {
+    ctx.fillText('Snap the stuck tentacles!', VIEW.w / 2, 368);
+  } else if (world.modifier) {
+    ctx.fillText(world.modifier.blurb, VIEW.w / 2, 368);
   } else {
-    ctx.fillText(isBossWave(world.wave) ? 'Snap the stuck tentacles!' : 'Snap intruders · bank pearls · edge pearls pay x3', VIEW.w / 2, 368);
+    ctx.fillText('Snap intruders · bank pearls · edge pearls pay x3', VIEW.w / 2, 368);
   }
   ctx.restore();
 }
@@ -492,18 +659,25 @@ export function drawWorld(ctx, world, time) {
   }
   drawWater(ctx, time, world.surge ? world.surge.blend : 0);
   drawIsland(ctx, world, time);
+  if (world.boss && world.boss.kind === 'octopus' && !world.boss.defeated) {
+    drawOctopusHead(ctx, world.boss, islandRadii(world), time);
+  }
   drawWarnings(ctx, world, time);
   drawPearls(ctx, world, time);
   drawPowerups(ctx, world, time);
-  if (world.boss) {
+  if (world.boss && world.boss.kind === 'octopus') {
     for (const t of world.boss.tentacles) drawTentacle(ctx, t, time);
     drawInk(ctx, world.boss.ink, time);
   }
   const sorted = [...world.enemies].sort((a, b) => a.y - b.y);
   for (const e of sorted) drawEnemy(ctx, e, time);
+  if (world.boss && world.boss.kind === 'kingcrab' && !world.boss.defeated) {
+    drawKingCrab(ctx, world.boss, time);
+  }
   drawCrab(ctx, world.crab, time);
   drawBubbleShield(ctx, world);
   drawFx(ctx, world.fx);
+  drawNameplates(ctx, world);
   ctx.restore();
 
   // vignette
@@ -514,6 +688,7 @@ export function drawWorld(ctx, world, time) {
   ctx.fillRect(0, 0, VIEW.w, VIEW.h);
 
   drawHud(ctx, world);
+  drawFeatToasts(ctx, world);
   drawChainBanner(ctx, world);
   drawBanner(ctx, world);
 }
